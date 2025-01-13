@@ -1,0 +1,18 @@
+meta {
+  name: Test Cridentials
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/auth/test-login
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "username": "john",
+    "password": "doe"
+  }
+}

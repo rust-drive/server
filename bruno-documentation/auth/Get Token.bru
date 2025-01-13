@@ -1,0 +1,30 @@
+meta {
+  name: Get Token
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/auth/get-token
+  body: none
+  auth: basic
+}
+
+auth:basic {
+  username: john
+  password: doe
+}
+
+body:form-urlencoded {
+  username: samuel
+  test: aasdf
+}
+
+body:multipart-form {
+  username: samuel
+  test: helle
+}
+
+docs {
+  Get a token for authentication. You can not access resources with the pasword.
+}
