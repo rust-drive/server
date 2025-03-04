@@ -348,7 +348,35 @@ struct FileListItem {
     size: u64,
 }
 
+// Rename a file
+#[get("/file-rename?<input>&<output>")]
+async fn file_rename(claims: Claims, input: String, output: String) -> Result<String, Status> {
+    // Convert input and output to PathBuf
+    let input_path = PathBuf::from(DATA_PATH).join(&claims.username).join(input);
+    let output_path = PathBuf::from(DATA_PATH).join(&claims.username).join(output);
 
+    // Rename the file
+    match fs::rename(input_path, output_path) {
+        Ok(_) => Ok("Success".to_string()),
+        Err(_) => Err(Status::NotFound), // Return 404 if the file does not exist
+    }
+}
+
+// Copy a file
+#[get("/file-copy?<input>&<output>")]
+async fn file_copy(claims: Claims, input: String, output: String) -> Result<String, Status> {
+    // Convert input and output to PathBuf
+    let input_path = PathBuf::from(DATA_PATH).join(&claims.username).join(input);
+    let output_path = PathBuf::from(DATA_PATH).join(&claims.username).join(output);
+
+    // Copy the file
+    match fs::copy(input_path, output_path) {
+        Ok(_) => Ok("Success".to_string()),
+        Err(_) => Err(Status::NotFound), // Return 404 if the file does not exist
+    }
+}
+
+// Get the content of a file
 #[get("/file-content/<path..>")]
 async fn file_content(claims: Claims, path: PathBuf) -> Result<NamedFile, Status> {
     // Get the path to the user's file
@@ -396,7 +424,7 @@ async fn rocket() -> _ {
         //.mount("/api", routes![api]) // API
         .attach(CORS)
         .mount("/", routes![all_options])
-        .mount("/api", routes![file_list, file_content]) // API
+        .mount("/api", routes![file_list, file_content, file_rename, file_copy]) // API
         .mount("/auth", routes![get_token, test_token]) // auth
         //.mount("/auth", routes![test_token]) // auth
         .manage(MyConfig{db_connect: init_db().await.unwrap()}) // Database Connection
