@@ -31,7 +31,7 @@ const PASSWORD: &str = "doe";
 
 const DB_DEVELOPMENT_RESET: bool = true;
 
-const DB_HOSTNAME: &str = "localhost";
+const DB_HOSTNAME: &str = "database";
 const DB_NAME: &str = "cloud";
 const DB_USERNAME: &str = "admin";
 const DB_PASSWORD: &str = "cloud-dev-123";
