@@ -4,30 +4,10 @@ This project with a (currently) rather uncreative name aims to create a intuitiv
 
 I host a nextcloud, but some of my clients are confused over the loads of options they have. Just to look at a files details there are multible tabs and options. So i decided that it is time again for a Project. It propably only will be for learning purposes.
 
-## Development Environment
+## Development
 
-The development Environment ships entirely with Docker. So install Docker on your device, navigate to this directory and run this command:
-
-```bash
-docker compose -f development-compose.yaml up
-```
-
-Now the Rust application itself is compiled on your own system. So you need to Install rust with Rustup. Then it is recommended that you install cargo-watch as well, then it compiles on changes made. To run Cargo watch, run this command.
-
-```bash
-cargo watch -x run
-```
-
-And to stop the environment just run this command:
-
-```bash
-docker compose -f development-compose.yaml down
-```
-
-> Notice, to access the app you need to go to: <http://localhost:8080/app/>
-> To view and edit the database go to: <http://localhost:8000>  
-> User: admin  
-> Password: cloud-dev-123  
+For development please use the designated Repository.
+<https://github.com/rust-drive/rustdrive-dev>
 
 ## Applications
 
