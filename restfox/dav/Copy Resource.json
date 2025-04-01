@@ -1,0 +1,21 @@
+{
+    "_type": "request",
+    "method": "COPY",
+    "body": {
+        "mimeType": "No Body"
+    },
+    "url": "{{ backend }}/dav/mycollection/test-moved.md",
+    "sortOrder": 6,
+    "parameters": [],
+    "pathParameters": [],
+    "headers": [
+        {
+            "name": "Destination",
+            "value": "{{ backend }}/dav/mycollection/test.md"
+        },
+        {
+            "name": "Overwrite",
+            "value": "T"
+        }
+    ]
+}

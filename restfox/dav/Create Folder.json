@@ -1,0 +1,13 @@
+{
+    "_type": "request",
+    "method": "MKCOL",
+    "body": {
+        "mimeType": "No Body",
+        "params": []
+    },
+    "url": "{{ backend }}/dav/mycollection",
+    "sortOrder": 0,
+    "parameters": [],
+    "pathParameters": [],
+    "headers": []
+}

@@ -1,0 +1,11 @@
+{
+    "_type": "request",
+    "method": "DELETE",
+    "body": {
+        "mimeType": "No Body"
+    },
+    "url": "{{ backend }}/dav/mycollection/test.md",
+    "sortOrder": 4,
+    "parameters": [],
+    "pathParameters": []
+}

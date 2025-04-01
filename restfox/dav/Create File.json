@@ -1,0 +1,11 @@
+{
+    "_type": "request",
+    "method": "PUT",
+    "body": {
+        "mimeType": "No Body"
+    },
+    "url": "{{ backend }}/dav/mycollection/test.md",
+    "sortOrder": 1,
+    "parameters": [],
+    "pathParameters": []
+}

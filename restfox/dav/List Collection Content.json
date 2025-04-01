@@ -1,0 +1,13 @@
+{
+    "_type": "request",
+    "method": "PROPFIND",
+    "body": {
+        "mimeType": "No Body",
+        "text": ""
+    },
+    "url": "{{ backend }}/dav/mycollection",
+    "sortOrder": 3,
+    "parameters": [],
+    "pathParameters": [],
+    "headers": []
+}
