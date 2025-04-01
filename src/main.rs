@@ -399,6 +399,7 @@ fn all_options() {
 
 pub struct CORS;
 
+
 #[rocket::async_trait]
 impl Fairing for CORS {
     fn info(&self) -> Info {
@@ -410,10 +411,67 @@ impl Fairing for CORS {
 
     async fn on_response<'r>(&self, _request: &'r Request<'_>, response: &mut Response<'r>) {
         response.set_header(Httpheader::new("Access-Control-Allow-Origin", "*"));
-        response.set_header(Httpheader::new("Access-Control-Allow-Methods", "POST, GET, PATCH, OPTIONS"));
+        response.set_header(Httpheader::new("Access-Control-Allow-Methods", "POST, GET, PATCH, OPTIONS, MKCOL, PUT, PROPFIND, MOVE, DELETE, COPY"));
         response.set_header(Httpheader::new("Access-Control-Allow-Headers", "Authorization, Content-Type"));
         response.set_header(Httpheader::new("Access-Control-Allow-Credentials", "true"));
     }
+}
+
+// Define Basic Authentication
+struct BasicAuth {
+    user_id: String,
+    password: String,
+}
+
+// Implement Credential checking
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for BasicAuth {
+    type Error = ();
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        match request.headers().get_one("Authorization") {
+            None => Outcome::Error( (Status::Unauthorized, ()) ),
+            Some(auth_header) => {
+                match Credentials::from_header(auth_header.to_string()) {
+                    Ok(credentials) => Outcome::Success(BasicAuth {
+                        user_id: credentials.user_id,
+                        password: credentials.password,
+                        /*
+                            TODO: Authentication with Database
+                        */
+                    }),
+                    Err(_) => Outcome::Error( (Status::Unauthorized, ()) ),
+                }
+            }
+        }
+    }
+}
+
+// Define Authentication methods
+enum Auth {
+    Basic(BasicAuth),
+    Bearer,
+    Cookie,
+}
+
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for Auth {
+    type Error = ();
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+
+        if let Outcome::Success(basic) = BasicAuth::from_request(request).await {
+            return Outcome::Success(Auth::Basic(basic));
+        }
+
+        Outcome::Error( (Status::NotImplemented, ()) )
+        //Outcome::Success( auth )
+    }
+}
+
+
+#[get("/<path..>")]
+async fn get_file(path: PathBuf, authentication: Auth) -> Result<String, Status> {
+    Err(Status::NoContent)
 }
 
 #[launch]
@@ -426,6 +484,7 @@ async fn rocket() -> _ {
         .mount("/", routes![all_options])
         .mount("/api", routes![file_list, file_content, file_rename, file_copy]) // API
         .mount("/auth", routes![get_token, test_token]) // auth
+        .mount("/dav", routes![get_file])
         //.mount("/auth", routes![test_token]) // auth
         .manage(MyConfig{db_connect: init_db().await.unwrap()}) // Database Connection
 }
