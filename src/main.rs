@@ -1,7 +1,7 @@
 use rocket::fs::NamedFile;
 use rocket::fs::{FileServer, relative };
 use rocket::{ routes, State, tokio };
-use rocket::http::{Status, ContentType, Header as Httpheader};
+use rocket::http::{Status, ContentType, HeaderMap, Header as Httpheader};
 use rocket::response::Response;
 use rocket::request::{self, Outcome, Request, FromRequest};
 use rocket::fairing::{Fairing, Info, Kind};
@@ -417,61 +417,160 @@ impl Fairing for CORS {
     }
 }
 
-// Define Basic Authentication
-struct BasicAuth {
-    user_id: String,
-    password: String,
-}
+// Implements Basic authenticaion
+async fn basic_auth(request: &Request<'_>) -> Option<User> {
+    // Read Auth header
+    match request.headers().get_one("Authorization") {
+        None => None,
+        Some(auth_header) => {
 
-// Implement Credential checking
-#[rocket::async_trait]
-impl<'r> FromRequest<'r> for BasicAuth {
-    type Error = ();
-    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
-        match request.headers().get_one("Authorization") {
-            None => Outcome::Error( (Status::Unauthorized, ()) ),
-            Some(auth_header) => {
-                match Credentials::from_header(auth_header.to_string()) {
-                    Ok(credentials) => Outcome::Success(BasicAuth {
-                        user_id: credentials.user_id,
-                        password: credentials.password,
-                        /*
-                            TODO: Authentication with Database
-                        */
-                    }),
-                    Err(_) => Outcome::Error( (Status::Unauthorized, ()) ),
-                }
+            // Parse Auth header
+            match Credentials::from_header(auth_header.to_string()) {
+                Ok(credentials) => {
+
+                    // Load the Database Connection
+                    let state = request.rocket().state::<MyConfig>().unwrap();
+                    let password_hash = &*hash_password(&credentials.password);
+                    let query = &*format!("SELECT * FROM users WHERE username = '{}'", credentials.user_id);
+                    let response = state.db_connect.query_one(query, &[]).await;
+
+                    // Check if user exists
+                    match response {
+
+                        // User exists
+                        Ok(row) => {
+                            // Check if password is valid
+                            let db_password_hash: String = row.get("password_hash");
+                            if password_hash == db_password_hash {
+                                // Password is valid
+                                //Outcome::Success( BasicAuth { username: credentials.user_id } )
+                                Some( User { username: credentials.user_id } )
+                            } else {
+                                // Password is incorrect
+                                None
+                            }
+                        },
+
+                        // User does not Exist
+                        Err(_) => None,
+                    }
+                },
+                Err(_) => None,
             }
         }
     }
 }
 
+// Implements Bearer authentication
+async fn bearer_auth(request: &Request<'_>) -> Option<User> {
+    // Read Auth header
+    match request.headers().get_one("Authorization") {
+        Some(auth_header) => {
+            // Check if Auth method is Bearer
+            match auth_header.starts_with("Bearer ") {
+                true => {
+                    // Decode and check validity
+                    match Claims::decode(auth_header.strip_prefix("Bearer ").expect("Impossible Error").to_string()) {
+                        Ok(claims) => Some( User { username: claims.username } ),
+                        Err(_) => None,
+                    }
+                },
+                false => None,
+            }
+        },
+        None => None,
+    }
+}
+
+async fn cookie_auth(request: &Request<'_>) -> Option<User> {
+    match request.cookies().get("rd_token").map(|c| c.value()) {
+        Some(token) => {
+            match Claims::decode(token.to_string()) {
+                Ok(claims) => Some( User { username: claims.username } ),
+                Err(_) => None,
+            }
+        },
+        None => None,
+    }
+}
+
+// Define Auth
+struct Auth {
+    user: User,
+    auth_type: AuthMethod,
+}
+
+// Define all user information
+struct User {
+    username: String,
+}
+
 // Define Authentication methods
-enum Auth {
-    Basic(BasicAuth),
+enum AuthMethod {
+    Basic,
     Bearer,
     Cookie,
 }
 
-
+// Authenticate
 #[rocket::async_trait]
 impl<'r> FromRequest<'r> for Auth {
     type Error = ();
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
 
-        if let Outcome::Success(basic) = BasicAuth::from_request(request).await {
-            return Outcome::Success(Auth::Basic(basic));
+        // Try Cookie authentication
+        if let Some(user) = cookie_auth(request).await {
+            return Outcome::Success( Auth { user: user, auth_type: AuthMethod::Cookie } );
         }
 
-        Outcome::Error( (Status::NotImplemented, ()) )
-        //Outcome::Success( auth )
+        // Try Bearer authentication
+        if let Some(user) = bearer_auth(request).await {
+            return Outcome::Success( Auth { user: user, auth_type: AuthMethod::Bearer } );
+        }
+
+        // Try Basic authentication
+        if let Some(user) = basic_auth(request).await {
+            return Outcome::Success( Auth { user: user, auth_type: AuthMethod::Basic } );
+        }
+
+        Outcome::Error( (Status::Unauthorized, ()) )
     }
 }
 
 
 #[get("/<path..>")]
-async fn get_file(path: PathBuf, authentication: Auth) -> Result<String, Status> {
-    Err(Status::NoContent)
+async fn get_file(path: PathBuf, auth: Auth) -> Option<NamedFile> {
+
+    // Get the path to the user's file
+    let path = PathBuf::from(DATA_PATH).join(auth.user.username).join(path);
+
+    // Open the file
+    NamedFile::open(path).await.ok()
+}
+
+#[route("/<path..>", method = MKCOL)]
+async fn create_folder(path: PathBuf, auth: Auth) -> Status {
+    Status::NotImplemented
+}
+
+#[put("/<path..>")]
+async fn create_file(path: PathBuf, auth: Auth) -> Status {
+    Status::NotImplemented
+}
+
+#[route("/<path..>", method = PROPFIND)]
+async fn list_properties(path: PathBuf, auth: Auth) -> Status {
+    Status::NotImplemented
+}
+
+#[delete("/<path..>")]
+async fn delete_resource(path: PathBuf, auth: Auth) -> Status {
+    Status::NotImplemented
+}
+
+#[route("/<path..>", method = MOVE)]
+async fn move_resource(path: PathBuf, auth: Auth, ) -> Status {
+    Status::NotImplemented
 }
 
 #[launch]
@@ -484,7 +583,7 @@ async fn rocket() -> _ {
         .mount("/", routes![all_options])
         .mount("/api", routes![file_list, file_content, file_rename, file_copy]) // API
         .mount("/auth", routes![get_token, test_token]) // auth
-        .mount("/dav", routes![get_file])
+        .mount("/dav", routes![get_file, create_folder, create_file, list_properties, delete_resource])
         //.mount("/auth", routes![test_token]) // auth
         .manage(MyConfig{db_connect: init_db().await.unwrap()}) // Database Connection
 }

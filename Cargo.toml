@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rocket = { version = "0.5.1", features = ["json"] }
+#rocket = { version = "0.5.1", features = ["json"] }
+rocket = { git = "https://github.com/rwf2/Rocket.git" , features = ["json"] }
 tokio-postgres = "0.7.12"
 serde = "1.0.214"
 bcrypt = "0.15.1"

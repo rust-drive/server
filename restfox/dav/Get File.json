@@ -9,9 +9,11 @@
     "parameters": [],
     "pathParameters": [],
     "authentication": {
-        "type": "basic",
-        "username": "",
-        "password": "",
-        "disabled": false
+        "type": "No Auth",
+        "username": "john",
+        "password": "doe",
+        "disabled": true,
+        "token": "",
+        "prefix": ""
     }
 }

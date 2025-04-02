@@ -1,4 +1,8 @@
 {
     "sortOrder": 1,
-    "currentEnvironment": "Default"
+    "currentEnvironment": "Default",
+    "authentication": {
+        "type": "bearer",
+        "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3NjQwODk0NzYsInVzZXJuYW1lIjoiam9obiIsImNvbW1lbnQiOiJUaGlzIGlzIG15IFRva2VuISJ9._m5TBQiCSPUxzKO_85hQfdpKHUA1WCXNdbla4uM-HCM"
+    }
 }
