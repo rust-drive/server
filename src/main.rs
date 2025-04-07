@@ -17,6 +17,13 @@ use std::fs;
 use rocket::post;
 use rocket::serde::json::Json;
 
+// for parsing xml
+use quick_xml::events::{BytesStart, BytesText, Event};
+use quick_xml::writer::Writer;
+//use quick_xml::Error;
+use std::io::Cursor;
+
+
 // for JWT
 use serde::{ Serialize, Deserialize };
 use jsonwebtoken::{encode, decode, Header, Algorithm, Validation, EncodingKey, DecodingKey};
@@ -414,6 +421,10 @@ impl Fairing for CORS {
         response.set_header(Httpheader::new("Access-Control-Allow-Methods", "POST, GET, PATCH, OPTIONS, MKCOL, PUT, PROPFIND, MOVE, DELETE, COPY"));
         response.set_header(Httpheader::new("Access-Control-Allow-Headers", "Authorization, Content-Type"));
         response.set_header(Httpheader::new("Access-Control-Allow-Credentials", "true"));
+        response.set_header(Httpheader::new("Allow", "POST, GET, PATCH, OPTIONS, MKCOL, PUT, PROPFIND, MOVE, DELETE, COPY"));
+        response.set_header(Httpheader::new("DAV", "1, 2"));
+        response.set_header(Httpheader::new("WWW-Authenticate", "Basic realm=\"Dev\", charset=\"UTF-8\""));
+        
     }
 }
 
@@ -482,6 +493,7 @@ async fn bearer_auth(request: &Request<'_>) -> Option<User> {
     }
 }
 
+// Implements Cookie authentication
 async fn cookie_auth(request: &Request<'_>) -> Option<User> {
     match request.cookies().get("rd_token").map(|c| c.value()) {
         Some(token) => {
@@ -517,6 +529,8 @@ enum AuthMethod {
 impl<'r> FromRequest<'r> for Auth {
     type Error = ();
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+
+        println!("{:?}", request);
 
         // Try Cookie authentication
         if let Some(user) = cookie_auth(request).await {
@@ -558,18 +572,169 @@ async fn create_file(path: PathBuf, auth: Auth) -> Status {
     Status::NotImplemented
 }
 
-#[route("/<path..>", method = PROPFIND)]
-async fn list_properties(path: PathBuf, auth: Auth) -> Status {
-    Status::NotImplemented
+#[route("/", method = PROPFIND, format = "application/xml", data = "<data>", rank = 2)]
+async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
+
+    let props = r#"
+<d:multistatus xmlns:d="DAV:" >
+  <d:response>
+    <d:href>/dav/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Wed, 02 Apr 2025 12:28:31 GMT</d:getlastmodified>
+        <d:resourcetype>
+          <d:collection/>
+        </d:resourcetype>
+        <d:quota-used-bytes>1560016133</d:quota-used-bytes>
+        <d:getetag>"94646517db9652d235809b998de2edb4"</d:getetag>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/dav/test/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>
+        <d:resourcetype>
+          <d:collection/>
+        </d:resourcetype>
+        <d:quota-used-bytes>1728512</d:quota-used-bytes>
+        <d:getetag>"65be3862d81f3"</d:getetag>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>
+    "#.to_string();
+    ( Status::MultiStatus, props )
+}
+
+#[route("/", method = PROPFIND, rank = 1)]
+async fn list_properties_test(auth: Auth) -> ( Status, String ){
+
+    let props = r#"
+<d:multistatus xmlns:d="DAV:" >
+  <d:response>
+    <d:href>/dav/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Wed, 02 Apr 2025 12:28:31 GMT</d:getlastmodified>
+        <d:resourcetype>
+          <d:collection/>
+        </d:resourcetype>
+        <d:quota-used-bytes>1560016133</d:quota-used-bytes>
+        <d:getetag>"94646517db9652d235809b998de2edb4"</d:getetag>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/dav/test/</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>
+        <d:resourcetype>
+          <d:collection/>
+        </d:resourcetype>
+        <d:quota-used-bytes>1728512</d:quota-used-bytes>
+        <d:getetag>"65be3862d81f3"</d:getetag>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>
+    "#.to_string();
+    ( Status::MultiStatus, props )
+}
+
+struct Properties {
+    href: String,
+    getlastmodified: String,
+    resourcetype: String,
+    quota_used_bytes: u64,
+}
+
+fn propfind(path: PathBuf, auth: Auth) -> String {
+
+/*
+    // Get the path to the user's directory
+    let path = PathBuf::from(DATA_PATH).join(&claims.username).join(path);
+
+    // Read the directory
+    let paths = match fs::read_dir(path) {
+        Ok(paths) => paths,
+        Err(_) => return Err(Status::NotFound), // Return 404 if the user's directory does not exist
+    };
+
+    // Create a list of the files in the directory along with their sizes
+    let mut file_list = Vec::new();
+    for entry in paths {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue, // Skip any paths that have errors
+        };
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let is_folder = entry.file_type().unwrap().is_dir();
+        let file_size = match entry.metadata() {
+            Ok(metadata) => metadata.len(),
+            Err(_) => continue, // Skip if unable to get metadata
+        };
+        // Add the file name, folder status and size to the list
+        file_list.push(FileListItem {
+            name: file_name,
+            collection: is_folder,
+            size: file_size,
+        });
+    }
+*/
+
+    // Get the path to the users directory
+    let path = PathBuf::from(DATA_PATH).join(&auth.user.username).join(path);
+
+    // Read all files inside the directory
+    let paths = fs::read_dir(path).expect("User dir does not Exist!");
+
+    // Iterate Files in the Directory
+    let mut file_list = Vec::new();
+
+    for entry in paths {
+        
+    }
+
+
+
+
+
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+
+    writer.create_element("d:multistatus")
+        .with_attribute(("xmlns:d","DAV:"))
+        .write_inner_content(|writer| {
+            let files = ["test.md", "hello.doc"];
+            for (quant, item) in files.iter().enumerate() {
+                writer
+                    .create_element("d:response")
+                    .write_text_content(BytesText::new(item))?;
+            }
+            Ok(())
+        });
+
+    let response = String::from_utf8(writer.into_inner().into_inner()).expect("Our bytes should be valid utf8");
+    return response
 }
 
 #[delete("/<path..>")]
-async fn delete_resource(path: PathBuf, auth: Auth) -> Status {
-    Status::NotImplemented
+async fn delete_resource(path: PathBuf, auth: Auth) -> ( Status, String ) {
+
+    let response = propfind(path, auth);
+
+    ( Status::MultiStatus, response )
 }
 
 #[route("/<path..>", method = MOVE)]
 async fn move_resource(path: PathBuf, auth: Auth, ) -> Status {
+    
     Status::NotImplemented
 }
 
@@ -583,7 +748,7 @@ async fn rocket() -> _ {
         .mount("/", routes![all_options])
         .mount("/api", routes![file_list, file_content, file_rename, file_copy]) // API
         .mount("/auth", routes![get_token, test_token]) // auth
-        .mount("/dav", routes![get_file, create_folder, create_file, list_properties, delete_resource])
+        .mount("/dav", routes![get_file, create_folder, create_file, list_properties, list_properties_test, delete_resource])
         //.mount("/auth", routes![test_token]) // auth
         .manage(MyConfig{db_connect: init_db().await.unwrap()}) // Database Connection
 }

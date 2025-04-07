@@ -5,8 +5,8 @@
         "mimeType": "No Body",
         "text": ""
     },
-    "url": "{{ backend }}/dav/mycollection",
-    "sortOrder": 3,
+    "url": "{{ backend }}/dav",
+    "sortOrder": 4,
     "parameters": [],
     "pathParameters": [],
     "headers": []

@@ -5,7 +5,7 @@
         "mimeType": "No Body"
     },
     "url": "{{ backend }}/dav/mycollection/test.md",
-    "sortOrder": 1,
+    "sortOrder": 2,
     "parameters": [],
     "pathParameters": []
 }

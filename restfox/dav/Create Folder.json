@@ -6,7 +6,7 @@
         "params": []
     },
     "url": "{{ backend }}/dav/mycollection",
-    "sortOrder": 0,
+    "sortOrder": 1,
     "parameters": [],
     "pathParameters": [],
     "headers": []

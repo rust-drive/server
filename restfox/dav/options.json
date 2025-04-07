@@ -1,0 +1,11 @@
+{
+    "_type": "request",
+    "method": "OPTIONS",
+    "body": {
+        "mimeType": "No Body"
+    },
+    "url": "{{ backend }}/dav/",
+    "sortOrder": 0,
+    "parameters": [],
+    "pathParameters": []
+}
