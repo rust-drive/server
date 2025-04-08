@@ -4,7 +4,7 @@
     "body": {
         "mimeType": "No Body"
     },
-    "url": "{{ backend }}/dav/mycollection/test.md",
+    "url": "{{ backend }}/dav/",
     "sortOrder": 5,
     "parameters": [],
     "pathParameters": []

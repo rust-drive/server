@@ -422,7 +422,7 @@ impl Fairing for CORS {
         response.set_header(Httpheader::new("Access-Control-Allow-Headers", "Authorization, Content-Type"));
         response.set_header(Httpheader::new("Access-Control-Allow-Credentials", "true"));
         response.set_header(Httpheader::new("Allow", "POST, GET, PATCH, OPTIONS, MKCOL, PUT, PROPFIND, MOVE, DELETE, COPY"));
-        response.set_header(Httpheader::new("DAV", "1, 2"));
+        response.set_header(Httpheader::new("DAV", "1,2"));
         response.set_header(Httpheader::new("WWW-Authenticate", "Basic realm=\"Dev\", charset=\"UTF-8\""));
         
     }
@@ -572,7 +572,7 @@ async fn create_file(path: PathBuf, auth: Auth) -> Status {
     Status::NotImplemented
 }
 
-#[route("/", method = PROPFIND, format = "application/xml", data = "<data>", rank = 2)]
+#[route("/<_..>", method = PROPFIND, format = "application/xml", data = "<data>", rank = 3)]
 async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
 
     let props = r#"
@@ -585,7 +585,7 @@ async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
         <d:resourcetype>
           <d:collection/>
         </d:resourcetype>
-        <d:quota-used-bytes>1560016133</d:quota-used-bytes>
+        <d:quota-used-bytes>1560016133000</d:quota-used-bytes>
         <d:getetag>"94646517db9652d235809b998de2edb4"</d:getetag>
       </d:prop>
       <d:status>HTTP/1.1 200 OK</d:status>
@@ -610,7 +610,7 @@ async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
     ( Status::MultiStatus, props )
 }
 
-#[route("/", method = PROPFIND, rank = 1)]
+#[route("/<_..>", method = PROPFIND, rank = 1)]
 async fn list_properties_test(auth: Auth) -> ( Status, String ){
 
     let props = r#"
@@ -623,7 +623,7 @@ async fn list_properties_test(auth: Auth) -> ( Status, String ){
         <d:resourcetype>
           <d:collection/>
         </d:resourcetype>
-        <d:quota-used-bytes>1560016133</d:quota-used-bytes>
+        <d:quota-used-bytes>1560016133000</d:quota-used-bytes>
         <d:getetag>"94646517db9652d235809b998de2edb4"</d:getetag>
       </d:prop>
       <d:status>HTTP/1.1 200 OK</d:status>
@@ -696,31 +696,38 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
     let paths = fs::read_dir(path).expect("User dir does not Exist!");
 
     // Iterate Files in the Directory
-    let mut file_list = Vec::new();
+    //let mut file_list = Vec::new();
 
     for entry in paths {
         
     }
 
+    let files = ["test", "hello"];
+
+    let mut response: String = "<d:multistatus xmlns:d=\"DAV:\" >".to_owned();
+    for (quant, item) in files.iter().enumerate() {
+        response.push_str("<d:response>");
+        response.push_str(&*format!("<d:href>{item}</d:href>"));
+        response.push_str("<d:propstat>");
+
+        response.push_str("<d:prop>");
+
+        response.push_str(&*format!("<d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>"));
+        
+        response.push_str("<d:resourcetype>");
+        response.push_str("<d:collection/>");
+        response.push_str("<d:resourcetype>");
 
 
 
+        response.push_str("</d:prop>");
 
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
+        response.push_str("</d:propstat>");
+        response.push_str("<d:status>HTTP/1.1 200 OK</d:status>");
+        response.push_str("</d:response>");
+    }
+    response.push_str("</d:multistatus>");
 
-    writer.create_element("d:multistatus")
-        .with_attribute(("xmlns:d","DAV:"))
-        .write_inner_content(|writer| {
-            let files = ["test.md", "hello.doc"];
-            for (quant, item) in files.iter().enumerate() {
-                writer
-                    .create_element("d:response")
-                    .write_text_content(BytesText::new(item))?;
-            }
-            Ok(())
-        });
-
-    let response = String::from_utf8(writer.into_inner().into_inner()).expect("Our bytes should be valid utf8");
     return response
 }
 
@@ -745,10 +752,10 @@ async fn rocket() -> _ {
         //.mount("/app", routes![index]) // SPA itself
         //.mount("/api", routes![api]) // API
         .attach(CORS)
-        .mount("/", routes![all_options])
+        .mount("/", routes![all_options, list_properties, list_properties_test])
         .mount("/api", routes![file_list, file_content, file_rename, file_copy]) // API
         .mount("/auth", routes![get_token, test_token]) // auth
-        .mount("/dav", routes![get_file, create_folder, create_file, list_properties, list_properties_test, delete_resource])
+        .mount("/dav", routes![get_file, create_folder, create_file, delete_resource])
         //.mount("/auth", routes![test_token]) // auth
         .manage(MyConfig{db_connect: init_db().await.unwrap()}) // Database Connection
 }
