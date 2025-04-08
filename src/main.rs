@@ -8,7 +8,7 @@ use rocket::fairing::{Fairing, Info, Kind};
 
 use tokio_postgres::{NoTls, Error, Config};
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::fs::File;
 use std::fs;
@@ -455,7 +455,7 @@ async fn basic_auth(request: &Request<'_>) -> Option<User> {
                             if password_hash == db_password_hash {
                                 // Password is valid
                                 //Outcome::Success( BasicAuth { username: credentials.user_id } )
-                                Some( User { username: credentials.user_id } )
+                                Some( User { username: credentials.user_id, groups: Vec::from(["workgroup".to_string()]) } )
                             } else {
                                 // Password is incorrect
                                 None
@@ -482,7 +482,7 @@ async fn bearer_auth(request: &Request<'_>) -> Option<User> {
                 true => {
                     // Decode and check validity
                     match Claims::decode(auth_header.strip_prefix("Bearer ").expect("Impossible Error").to_string()) {
-                        Ok(claims) => Some( User { username: claims.username } ),
+                        Ok(claims) => Some( User { username: claims.username, groups: Vec::from(["workgroup".to_string()]) } ),
                         Err(_) => None,
                     }
                 },
@@ -498,7 +498,7 @@ async fn cookie_auth(request: &Request<'_>) -> Option<User> {
     match request.cookies().get("rd_token").map(|c| c.value()) {
         Some(token) => {
             match Claims::decode(token.to_string()) {
-                Ok(claims) => Some( User { username: claims.username } ),
+                Ok(claims) => Some( User { username: claims.username, groups: Vec::from(["workgroup".to_string()]) } ),
                 Err(_) => None,
             }
         },
@@ -515,6 +515,7 @@ struct Auth {
 // Define all user information
 struct User {
     username: String,
+    groups: Vec<String>,
 }
 
 // Define Authentication methods
@@ -572,6 +573,7 @@ async fn create_file(path: PathBuf, auth: Auth) -> Status {
     Status::NotImplemented
 }
 
+/*
 #[route("/<_..>", method = PROPFIND, format = "application/xml", data = "<data>", rank = 3)]
 async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
 
@@ -609,105 +611,78 @@ async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
     "#.to_string();
     ( Status::MultiStatus, props )
 }
+*/
 
-#[route("/<_..>", method = PROPFIND, rank = 1)]
-async fn list_properties_test(auth: Auth) -> ( Status, String ){
+#[route("/dav/<path..>", method = PROPFIND, rank = 1)]
+async fn route_propfind(path: PathBuf, auth: Auth) -> ( Status, String ){
 
-    let props = r#"
-<d:multistatus xmlns:d="DAV:" >
-  <d:response>
-    <d:href>/dav/</d:href>
-    <d:propstat>
-      <d:prop>
-        <d:getlastmodified>Wed, 02 Apr 2025 12:28:31 GMT</d:getlastmodified>
-        <d:resourcetype>
-          <d:collection/>
-        </d:resourcetype>
-        <d:quota-used-bytes>1560016133000</d:quota-used-bytes>
-        <d:getetag>"94646517db9652d235809b998de2edb4"</d:getetag>
-      </d:prop>
-      <d:status>HTTP/1.1 200 OK</d:status>
-    </d:propstat>
-  </d:response>
-  <d:response>
-    <d:href>/dav/test/</d:href>
-    <d:propstat>
-      <d:prop>
-        <d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>
-        <d:resourcetype>
-          <d:collection/>
-        </d:resourcetype>
-        <d:quota-used-bytes>1728512</d:quota-used-bytes>
-        <d:getetag>"65be3862d81f3"</d:getetag>
-      </d:prop>
-      <d:status>HTTP/1.1 200 OK</d:status>
-    </d:propstat>
-  </d:response>
-</d:multistatus>
-    "#.to_string();
-    ( Status::MultiStatus, props )
+    // Call the propfind Handler
+    let response = propfind(path, auth);
+
+    ( Status::MultiStatus, response )
+}
+
+#[route("/dav", method = PROPFIND, rank = 1)]
+async fn route_propfind_root(auth: Auth) -> ( Status, String ){
+
+    // Set empty root path
+    let path = PathBuf::from("");
+
+    // Call the propfind Handler
+    let response = propfind(path, auth);
+
+    ( Status::MultiStatus, response )
 }
 
 struct Properties {
     href: String,
-    getlastmodified: String,
-    resourcetype: String,
-    quota_used_bytes: u64,
+    //getlastmodified: String,
+    //resourcetype: String,
+    //quota_used_bytes: u64,
 }
 
 fn propfind(path: PathBuf, auth: Auth) -> String {
 
-/*
-    // Get the path to the user's directory
-    let path = PathBuf::from(DATA_PATH).join(&claims.username).join(path);
-
-    // Read the directory
-    let paths = match fs::read_dir(path) {
-        Ok(paths) => paths,
-        Err(_) => return Err(Status::NotFound), // Return 404 if the user's directory does not exist
-    };
-
-    // Create a list of the files in the directory along with their sizes
-    let mut file_list = Vec::new();
-    for entry in paths {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => continue, // Skip any paths that have errors
-        };
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        let is_folder = entry.file_type().unwrap().is_dir();
-        let file_size = match entry.metadata() {
-            Ok(metadata) => metadata.len(),
-            Err(_) => continue, // Skip if unable to get metadata
-        };
-        // Add the file name, folder status and size to the list
-        file_list.push(FileListItem {
-            name: file_name,
-            collection: is_folder,
-            size: file_size,
-        });
+    // Debug
+    println!("Path: {:?}", path);
+    if Path::new("") == path.as_path() {
+        println!("Root Path!!");
     }
-*/
+
+    // List all Collections a user has acess to
+    println!("Collection: {}", auth.user.username);
+    for group in &auth.user.groups {
+        println!("Collection: {}", group);
+    }
+
+    let mut resources: Vec<Properties> = Vec::new();
+
+
+    if Path::new("") == path.as_path() {
+        resources.push(Properties{href: "/dav/".to_string()});
+        resources.push(Properties{href: format!("/dav/{}", auth.user.username)});
+        for group in &auth.user.groups {
+            resources.push(Properties{href: format!("/dav/{}", group)});
+        }
+    }
+
 
     // Get the path to the users directory
-    let path = PathBuf::from(DATA_PATH).join(&auth.user.username).join(path);
+    let full_path = PathBuf::from(DATA_PATH).join(&auth.user.username).join(&path);
 
     // Read all files inside the directory
-    let paths = fs::read_dir(path).expect("User dir does not Exist!");
+    let paths = fs::read_dir(full_path).expect("User dir does not Exist!");
 
-    // Iterate Files in the Directory
-    //let mut file_list = Vec::new();
-
-    for entry in paths {
-        
-    }
-
-    let files = ["test", "hello"];
-
+    // Creating the response element, and inserting multistatus
     let mut response: String = "<d:multistatus xmlns:d=\"DAV:\" >".to_owned();
-    for (quant, item) in files.iter().enumerate() {
+
+    // Iterate all contents of the directory
+    for resource in resources {
+
+        let href = resource.href;
+
         response.push_str("<d:response>");
-        response.push_str(&*format!("<d:href>{item}</d:href>"));
+        response.push_str(&*format!("<d:href>{href}</d:href>"));
         response.push_str("<d:propstat>");
 
         response.push_str("<d:prop>");
@@ -715,10 +690,12 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
         response.push_str(&*format!("<d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>"));
         
         response.push_str("<d:resourcetype>");
-        response.push_str("<d:collection/>");
+            response.push_str("<d:collection/>");
         response.push_str("<d:resourcetype>");
 
+        response.push_str(&*format!("<d:quota-used-bytes>1728512</d:quota-used-bytes>"));
 
+        response.push_str(&*format!("<d:getetag>\"65be3862d81f3\"</d:getetag>"));
 
         response.push_str("</d:prop>");
 
@@ -731,7 +708,7 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
     return response
 }
 
-#[delete("/<path..>")]
+#[delete("/dav/<path..>")]
 async fn delete_resource(path: PathBuf, auth: Auth) -> ( Status, String ) {
 
     let response = propfind(path, auth);
@@ -752,10 +729,10 @@ async fn rocket() -> _ {
         //.mount("/app", routes![index]) // SPA itself
         //.mount("/api", routes![api]) // API
         .attach(CORS)
-        .mount("/", routes![all_options, list_properties, list_properties_test])
+        .mount("/", routes![all_options, route_propfind, route_propfind_root, delete_resource])
         .mount("/api", routes![file_list, file_content, file_rename, file_copy]) // API
         .mount("/auth", routes![get_token, test_token]) // auth
-        .mount("/dav", routes![get_file, create_folder, create_file, delete_resource])
+        .mount("/dav", routes![get_file, create_folder, create_file, ])
         //.mount("/auth", routes![test_token]) // auth
         .manage(MyConfig{db_connect: init_db().await.unwrap()}) // Database Connection
 }
