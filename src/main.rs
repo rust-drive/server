@@ -691,16 +691,16 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
         
         response.push_str("<d:resourcetype>");
             response.push_str("<d:collection/>");
-        response.push_str("<d:resourcetype>");
+        response.push_str("</d:resourcetype>");
 
         response.push_str(&*format!("<d:quota-used-bytes>1728512</d:quota-used-bytes>"));
 
         response.push_str(&*format!("<d:getetag>\"65be3862d81f3\"</d:getetag>"));
 
         response.push_str("</d:prop>");
-
-        response.push_str("</d:propstat>");
+        
         response.push_str("<d:status>HTTP/1.1 200 OK</d:status>");
+        response.push_str("</d:propstat>");
         response.push_str("</d:response>");
     }
     response.push_str("</d:multistatus>");
