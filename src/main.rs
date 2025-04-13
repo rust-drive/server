@@ -643,16 +643,31 @@ struct Properties {
 
 fn propfind(path: PathBuf, auth: Auth) -> String {
 
-    // Debug
-    println!("Path: {:?}", path);
-    if Path::new("") == path.as_path() {
-        println!("Root Path!!");
-    }
+    // Check if user has permission to this path
+    fn has_permission(path: &PathBuf, auth: Auth) -> bool {
 
-    // List all Collections a user has acess to
-    println!("Collection: {}", auth.user.username);
-    for group in &auth.user.groups {
-        println!("Collection: {}", group);
+        // Fetch the first directory of the path
+        match path.components().next() {
+            Some(first_component) => {
+                let first_dir = first_component.as_os_str().to_string_lossy().to_string();
+
+                // Check if the path is the users directory
+                if &auth.user.username == &first_dir {
+                    return true
+                }
+
+                // Check if the path is one of the users goups
+                for group in &auth.user.groups {
+                    if group == &first_dir {
+                        return true
+                    }
+                }
+
+                // Path permission was not found
+                return false
+            },
+            None => return false,
+        }
     }
 
     let mut resources: Vec<Properties> = Vec::new();
