@@ -5,12 +5,19 @@ use rocket::http::{Status, ContentType, HeaderMap, Header as Httpheader};
 use rocket::response::Response;
 use rocket::request::{self, Outcome, Request, FromRequest};
 use rocket::fairing::{Fairing, Info, Kind};
+use rocket::data::{Data, ToByteUnit};
+
+use std::io::Write;
 
 use tokio_postgres::{NoTls, Error, Config};
+use tokio::fs::File;
+use tokio::io::AsyncWriteExt;
+use tokio::io::AsyncReadExt;
+
 
 use std::path::{Path, PathBuf};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::fs::File;
+//use std::fs::File;
 use std::fs;
 
 // for processing Json post requests
@@ -555,63 +562,95 @@ impl<'r> FromRequest<'r> for Auth {
 
 #[get("/<path..>")]
 async fn get_file(path: PathBuf, auth: Auth) -> Option<NamedFile> {
+    if has_permission(&path, &auth) {
 
-    // Get the path to the user's file
-    let path = PathBuf::from(DATA_PATH).join(auth.user.username).join(path);
+        // Get the path to the user's file
+        let path = PathBuf::from(DATA_PATH).join(path);
 
-    // Open the file
-    NamedFile::open(path).await.ok()
+        // Open the file
+        return NamedFile::open(path).await.ok()
+    }
+
+    return None
 }
 
 #[route("/<path..>", method = MKCOL)]
 async fn create_folder(path: PathBuf, auth: Auth) -> Status {
-    Status::NotImplemented
+    if has_permission(&path, &auth) {
+
+        // Get the path to the user's file
+        let path = PathBuf::from(DATA_PATH).join(path);
+
+        // Creates the directory
+        fs::create_dir_all(path);
+
+        // Report sucessful creation
+        Status::Created
+    } else {
+        Status::Forbidden
+    }
 }
 
-#[put("/<path..>")]
-async fn create_file(path: PathBuf, auth: Auth) -> Status {
-    Status::NotImplemented
-}
+// Creates a file
+#[put("/<path..>", data = "<data>")]
+async fn create_file(path: PathBuf, auth: Auth, data: Data<'_>) -> Status {
+    // Check for path permission
+    if !has_permission(&path, &auth) {
+        return Status::Forbidden;
+    }
 
-/*
-#[route("/<_..>", method = PROPFIND, format = "application/xml", data = "<data>", rank = 3)]
-async fn list_properties(auth: Auth, data: String) -> ( Status, String ){
+    let full_path = PathBuf::from(DATA_PATH).join(path);
 
-    let props = r#"
-<d:multistatus xmlns:d="DAV:" >
-  <d:response>
-    <d:href>/dav/</d:href>
-    <d:propstat>
-      <d:prop>
-        <d:getlastmodified>Wed, 02 Apr 2025 12:28:31 GMT</d:getlastmodified>
-        <d:resourcetype>
-          <d:collection/>
-        </d:resourcetype>
-        <d:quota-used-bytes>1560016133000</d:quota-used-bytes>
-        <d:getetag>"94646517db9652d235809b998de2edb4"</d:getetag>
-      </d:prop>
-      <d:status>HTTP/1.1 200 OK</d:status>
-    </d:propstat>
-  </d:response>
-  <d:response>
-    <d:href>/dav/test/</d:href>
-    <d:propstat>
-      <d:prop>
-        <d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>
-        <d:resourcetype>
-          <d:collection/>
-        </d:resourcetype>
-        <d:quota-used-bytes>1728512</d:quota-used-bytes>
-        <d:getetag>"65be3862d81f3"</d:getetag>
-      </d:prop>
-      <d:status>HTTP/1.1 200 OK</d:status>
-    </d:propstat>
-  </d:response>
-</d:multistatus>
-    "#.to_string();
-    ( Status::MultiStatus, props )
+    // Create missing directories
+    if let Some(parent) = full_path.parent() {
+        if let Err(e) = tokio::fs::create_dir_all(parent).await {
+            eprintln!("Failed to create directories: {}", e);
+            return Status::InternalServerError;
+        }
+    }
+
+    // Open file async
+    let mut file = match File::create(&full_path).await {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("Failed to create file: {}", e);
+            return Status::InternalServerError;
+        }
+    };
+
+    // Set maximal limit
+    let mut stream = data.open(10.gibibytes());
+
+    // Set Buffer size
+    let mut buf = vec![0u8; 262_144];
+
+    loop {
+        // Read file in Chunks
+        let bytes_read = match stream.read(&mut buf).await {
+            // End the Stream
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Failed to read data: {}", e);
+                return Status::InternalServerError;
+            }
+        };
+
+        // Write Chunk into file
+        if let Err(e) = file.write_all(&buf[..bytes_read]).await {
+            eprintln!("Failed to write to file: {}", e);
+            return Status::InternalServerError;
+        }
+    }
+
+    // Datei synchronisieren (optional, aber empfohlen)
+    if let Err(e) = file.sync_all().await {
+        eprintln!("Failed to sync file: {}", e);
+        return Status::InternalServerError;
+    }
+
+    Status::Created
 }
-*/
 
 #[route("/dav/<path..>", method = PROPFIND, rank = 1)]
 async fn route_propfind(path: PathBuf, auth: Auth) -> ( Status, String ){
@@ -641,10 +680,8 @@ struct Properties {
     //quota_used_bytes: u64,
 }
 
-fn propfind(path: PathBuf, auth: Auth) -> String {
-
-    // Check if user has permission to this path
-    fn has_permission(path: &PathBuf, auth: Auth) -> bool {
+// Check if user has permission to this webdav path
+    fn has_permission(path: &PathBuf, auth: &Auth) -> bool {
 
         // Fetch the first directory of the path
         match path.components().next() {
@@ -670,6 +707,10 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
         }
     }
 
+fn propfind(path: PathBuf, auth: Auth) -> String {
+
+    
+
     // Print requested Path
     println!("Path: {:?}", path);
 
@@ -691,7 +732,7 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
     } else {
 
         // Check if user is Permitted to this path
-        if has_permission(&path, auth) {
+        if has_permission(&path, &auth) {
             // Assemble the full system path
             let full_path = PathBuf::from(DATA_PATH).join(&path);
 
@@ -713,8 +754,10 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
                     resources.push(Properties{href: format!("/dav/{}{}", &path.to_str().unwrap_or(""), file_name), is_dir: is_folder});
                 }
             } else {
-                // If the path is not a directory, only one entry is needed.
-                resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: false});
+                if full_path.exists() {
+                    // If the path is not a directory, only one entry is needed.
+                    resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: false});
+                }
             }
         }
     }
@@ -757,17 +800,117 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
 }
 
 #[delete("/dav/<path..>")]
-async fn delete_resource(path: PathBuf, auth: Auth) -> ( Status, String ) {
+async fn delete_resource(path: PathBuf, auth: Auth) -> Status {
+    // Check if user has permission to delete this resource
+    if !has_permission(&path, &auth) {
+        return Status::Forbidden;
+    }
 
-    let response = propfind(path, auth);
+    // Construct full filesystem path
+    let full_path = PathBuf::from(DATA_PATH).join(path);
 
-    ( Status::MultiStatus, response )
+    // First check if the resource exists
+    match fs::metadata(&full_path) {
+        Ok(metadata) => {
+            if metadata.is_dir() {
+                // Handle directory deletion
+                match fs::remove_dir_all(&full_path) {
+                    Ok(_) => Status::NoContent,  // 204 No Content for successful deletion
+                    Err(e) => {
+                        eprintln!("Failed to delete directory: {}", e);
+                        Status::InternalServerError
+                    }
+                }
+            } else {
+                // Handle file deletion
+                match fs::remove_file(&full_path) {
+                    Ok(_) => Status::NoContent,
+                    Err(e) => {
+                        eprintln!("Failed to delete file: {}", e);
+                        Status::InternalServerError
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Status::NotFound  // 404 if resource doesn't exist
+        }
+        Err(e) => {
+            eprintln!("Failed to check resource metadata: {}", e);
+            Status::InternalServerError
+        }
+    }
 }
 
-#[route("/<path..>", method = MOVE)]
-async fn move_resource(path: PathBuf, auth: Auth, ) -> Status {
+#[derive(Debug)]
+struct DavRequest {
+    destination: PathBuf,
+    overwrite: bool,
+}
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for DavRequest {
+    type Error = ();  // Simplified error type
     
-    Status::NotImplemented
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        // Parse Destination header
+        let destination = match request.headers().get_one("Destination") {
+            Some(dest_header) => {
+                match dest_header
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .splitn(2, '/')
+                    .nth(1)
+                {
+                    Some(path) => PathBuf::from(path),
+                    None => return Outcome::Error((Status::BadRequest, ())),
+                }
+            },
+            None => return Outcome::Error((Status::BadRequest, ())),
+        };
+
+        // Parse Overwrite header (defaults to false if not present)
+        let overwrite = request.headers()
+            .get_one("Overwrite")
+            .map(|v| v == "T")
+            .unwrap_or(false);
+
+        Outcome::Success(DavRequest { destination, overwrite })
+    }
+}
+
+#[route("/<path..>", method = "MOVE")]
+async fn move_resource(
+    path: PathBuf,
+    auth: Auth,
+    dav_request: DavRequest,
+) -> Status {
+    // Check permissions for source path
+    if !has_permission(&path, &auth) {
+        return Status::Forbidden;
+    }
+
+    // Check permissions for destination path
+    if !has_permission(&dav_request.destination, &auth) {
+        return Status::Forbidden;
+    }
+
+    let full_src = PathBuf::from(DATA_PATH).join(path);
+    let full_dest = PathBuf::from(DATA_PATH).join(&dav_request.destination);
+
+    if full_dest.exists() && !dav_request.overwrite {
+        return Status::PreconditionFailed;
+    }
+
+    // Perform the move
+    match fs::rename(&full_src, &full_dest) {
+        Ok(_) => Status::NoContent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Status::NotFound,
+        Err(e) => {
+            eprintln!("Move failed: {}", e);
+            Status::InternalServerError
+        }
+    }
 }
 
 #[launch]

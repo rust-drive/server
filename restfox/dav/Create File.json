@@ -2,10 +2,17 @@
     "_type": "request",
     "method": "PUT",
     "body": {
-        "mimeType": "No Body"
+        "mimeType": "text/plain",
+        "text": "Hello World!!\n\nThis is Real"
     },
-    "url": "{{ backend }}/dav/mycollection/test.md",
+    "url": "{{ backend }}/dav/john/test.md",
     "sortOrder": 2,
     "parameters": [],
-    "pathParameters": []
+    "pathParameters": [],
+    "headers": [
+        {
+            "name": "Content-Type",
+            "value": "text/plain"
+        }
+    ]
 }
