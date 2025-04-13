@@ -637,7 +637,7 @@ async fn route_propfind_root(auth: Auth) -> ( Status, String ){
 struct Properties {
     href: String,
     //getlastmodified: String,
-    //resourcetype: String,
+    is_dir: bool,
     //quota_used_bytes: u64,
 }
 
@@ -670,28 +670,59 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
         }
     }
 
+    // Print requested Path
+    println!("Path: {:?}", path);
+
     let mut resources: Vec<Properties> = Vec::new();
 
-
+    // When the Root folder is requested, list all groups the user has access to
     if Path::new("") == path.as_path() {
-        resources.push(Properties{href: "/dav/".to_string()});
-        resources.push(Properties{href: format!("/dav/{}", auth.user.username)});
+        // Debug info
+        println!("Root Path!!");
+
+        // Add the root and user directory
+        resources.push(Properties{href: "/dav/".to_string(), is_dir: true});
+        resources.push(Properties{href: format!("/dav/{}", auth.user.username), is_dir: true});
+
+        // Iterate all groups the user belongs to
         for group in &auth.user.groups {
-            resources.push(Properties{href: format!("/dav/{}", group)});
+            resources.push(Properties{href: format!("/dav/{}", group), is_dir: true});
+        }
+    } else {
+
+        // Check if user is Permitted to this path
+        if has_permission(&path, auth) {
+            // Assemble the full system path
+            let full_path = PathBuf::from(DATA_PATH).join(&path);
+
+            println!("Is Dir: {}", full_path.is_dir());
+
+            // If The Path is a Directory, iterate all files in it
+            if full_path.is_dir() {
+                // Read all files inside the directory
+                let paths = fs::read_dir(full_path).expect("Directory does not exist!");
+
+                // Add the requested folder
+                resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: true});
+
+                // Iterate all paths
+                for entry in paths {
+                    let entry = entry.expect("Entry has an error!");
+                    let file_name = entry.file_name().to_string_lossy().to_string();
+                    let is_folder = entry.file_type().unwrap().is_dir();
+                    resources.push(Properties{href: format!("/dav/{}{}", &path.to_str().unwrap_or(""), file_name), is_dir: is_folder});
+                }
+            } else {
+                // If the path is not a directory, only one entry is needed.
+                resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: false});
+            }
         }
     }
-
-
-    // Get the path to the users directory
-    let full_path = PathBuf::from(DATA_PATH).join(&auth.user.username).join(&path);
-
-    // Read all files inside the directory
-    let paths = fs::read_dir(full_path).expect("User dir does not Exist!");
 
     // Creating the response element, and inserting multistatus
     let mut response: String = "<d:multistatus xmlns:d=\"DAV:\" >".to_owned();
 
-    // Iterate all contents of the directory
+    // Parse all entrys to a xml
     for resource in resources {
 
         let href = resource.href;
@@ -705,7 +736,9 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
         response.push_str(&*format!("<d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>"));
         
         response.push_str("<d:resourcetype>");
+        if resource.is_dir {
             response.push_str("<d:collection/>");
+        }
         response.push_str("</d:resourcetype>");
 
         response.push_str(&*format!("<d:quota-used-bytes>1728512</d:quota-used-bytes>"));
