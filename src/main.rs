@@ -15,6 +15,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::io::AsyncReadExt;
 
 
+use std::time::SystemTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc2822, format_description::well_known::Iso8601};
+
+
 use std::path::{Path, PathBuf};
 use std::hash::{DefaultHasher, Hash, Hasher};
 //use std::fs::File;
@@ -673,11 +677,22 @@ async fn route_propfind_root(auth: Auth) -> ( Status, String ){
     ( Status::MultiStatus, response )
 }
 
+fn system_time_to_rfc2822(st: SystemTime) -> String {
+    let datetime = OffsetDateTime::from(st);
+    datetime.format(&Rfc2822).unwrap()
+}
+
+fn system_time_to_iso8601(st: SystemTime) -> String {
+    let datetime = OffsetDateTime::from(st);
+    datetime.format(&Iso8601::DEFAULT).unwrap()
+}
+
 struct Properties {
     href: String,
-    //getlastmodified: String,
+    lastmodified: Option<String>,
+    created: Option<String>,
     is_dir: bool,
-    //quota_used_bytes: u64,
+    quota_used_bytes: Option<u64>,
 }
 
 // Check if user has permission to this webdav path
@@ -707,9 +722,9 @@ struct Properties {
         }
     }
 
-fn propfind(path: PathBuf, auth: Auth) -> String {
 
-    
+// Every Request is a allprops request
+fn propfind(path: PathBuf, auth: Auth) -> String {
 
     // Print requested Path
     println!("Path: {:?}", path);
@@ -722,12 +737,12 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
         println!("Root Path!!");
 
         // Add the root and user directory
-        resources.push(Properties{href: "/dav/".to_string(), is_dir: true});
-        resources.push(Properties{href: format!("/dav/{}", auth.user.username), is_dir: true});
+        resources.push(Properties{href: "/dav/".to_string(), is_dir: true, lastmodified: None, created: None, quota_used_bytes: None});
+        resources.push(Properties{href: format!("/dav/{}", auth.user.username), is_dir: true, lastmodified: None, created: None, quota_used_bytes: None});
 
         // Iterate all groups the user belongs to
         for group in &auth.user.groups {
-            resources.push(Properties{href: format!("/dav/{}", group), is_dir: true});
+            resources.push(Properties{href: format!("/dav/{}", group), is_dir: true, lastmodified: None, created: None, quota_used_bytes: None});
         }
     } else {
 
@@ -744,19 +759,41 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
                 let paths = fs::read_dir(full_path).expect("Directory does not exist!");
 
                 // Add the requested folder
-                resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: true});
+                resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: true, lastmodified: None, created: None, quota_used_bytes: None});
 
                 // Iterate all paths
                 for entry in paths {
                     let entry = entry.expect("Entry has an error!");
                     let file_name = entry.file_name().to_string_lossy().to_string();
                     let is_folder = entry.file_type().unwrap().is_dir();
-                    resources.push(Properties{href: format!("/dav/{}{}", &path.to_str().unwrap_or(""), file_name), is_dir: is_folder});
+                    
+                    let metadata = entry.metadata().expect("Could not fetch Metadata!");
+                    let lastmodified = metadata.modified().expect("Could not fetch lastmodified");
+                    let created = metadata.created().expect("Could not fetch creation date!");
+                    let size = metadata.len();
+
+                    let properties = Properties {
+                        href: format!("/dav/{}{}", &path.to_str().unwrap_or(""), file_name),
+                        is_dir: is_folder,
+                        lastmodified: Some(system_time_to_rfc2822(lastmodified)),
+                        created: Some(system_time_to_iso8601(created)),
+                        quota_used_bytes: Some(size),
+                    };
+
+                    resources.push(properties);
                 }
             } else {
                 if full_path.exists() {
                     // If the path is not a directory, only one entry is needed.
-                    resources.push(Properties{href: format!("/dav/{}", &path.to_str().unwrap_or("")), is_dir: false});
+                    let properties = Properties {
+                        href: format!("/dav/{}", &path.to_str().unwrap_or("")),
+                        is_dir: false,
+                        lastmodified: None,
+                        created: None,
+                        quota_used_bytes: None,
+                    };
+
+                    resources.push(properties);
                 }
             }
         }
@@ -776,15 +813,24 @@ fn propfind(path: PathBuf, auth: Auth) -> String {
 
         response.push_str("<d:prop>");
 
-        response.push_str(&*format!("<d:getlastmodified>Sat, 03 Feb 2024 12:58:08 GMT</d:getlastmodified>"));
+        if resource.lastmodified.is_some() {
+            response.push_str(&*format!("<d:getlastmodified>{}</d:getlastmodified>", resource.lastmodified.unwrap()));
+        }
+
+        if resource.created.is_some() {
+            response.push_str(&*format!("<d:creationdate>{}</d:creationdate>", resource.created.unwrap()));
+        }
         
+
         response.push_str("<d:resourcetype>");
         if resource.is_dir {
             response.push_str("<d:collection/>");
         }
         response.push_str("</d:resourcetype>");
 
-        response.push_str(&*format!("<d:quota-used-bytes>1728512</d:quota-used-bytes>"));
+        if resource.quota_used_bytes.is_some() {
+            response.push_str(&*format!("<d:getcontentlength>{}</d:getcontentlength>", resource.quota_used_bytes.unwrap()));
+        }
 
         response.push_str(&*format!("<d:getetag>\"65be3862d81f3\"</d:getetag>"));
 
