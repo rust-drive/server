@@ -6,7 +6,7 @@ use rocket::routes;
 
 use rocket::Response;
 use rocket::http::Header as Httpheader;
-use rocket::http::{CookieJar, Cookie, SameSite};
+use rocket::http::{CookieJar, Cookie, SameSite, Status};
 use rocket::State;
 
 use rocket::request::{self, Outcome, Request, FromRequest};
@@ -21,10 +21,13 @@ use std::fs;
 use std::path::Path;
 
 // import hashing
-use sha256::try_digest;
+use sha256::{try_digest, digest};
 
 // for Basic Auth
 use http_auth_basic::{Credentials, AuthBasicError};
+
+// for JWT
+use jsonwebtoken::{encode, decode, Header, Algorithm, Validation, EncodingKey, DecodingKey};
 
 // path of Config file
 const CONFIG_FILE: &str = "config.json";
@@ -33,19 +36,31 @@ const CONFIG_FILE: &str = "config.json";
 #[derive(Serialize, Deserialize, Debug)]
 struct Configuration {
     users_file: String,
+    jwt_secret: String,
+    files_dir: String,
 }
 
 // Structure of user
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct User {
     username: String,
     password_hash: String,
+    home_directory: String,
 }
 
+// JWT Claims
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct Claims {
+    user: User,
+    users_hash: String,
+}
 
+// Authentication Error types
 #[derive(Debug)]
 enum AuthError {
+    // No authentication provided
     Missing,
+    // Authentication failed
     Invalid,
 }
 
@@ -54,59 +69,115 @@ impl<'r> FromRequest<'r> for User {
     type Error = AuthError;
 
     async fn from_request(request: &'r Request<'_>) -> request::Outcome<Self, Self::Error> {
+        
+        // Get Config
+        let config = request.guard::<&State<Configuration>>().await.unwrap();
 
         // Check for authentication cookie
         let token = request.cookies().get("rustdrive_token").map(|c| c.value());
         match token {
-            Some(token) => println!("Cookie token: {:#?}", token),
+            Some(token) => {
+
+                // Try to decode token
+                let claims = decode::<Claims>(
+                    &token,
+                    &DecodingKey::from_secret(config.jwt_secret.as_bytes()), 
+                    &Validation::default()
+                ).unwrap().claims;
+
+                // Check if token is still valid
+                if claims.users_hash != users_hash(&config).await {
+                    println!("Cookie token: invalid users_hash");
+                    // Check if Basic Auth is valid
+                    for user in users(&config).await {
+                        if user.username == claims.user.username {
+
+                            let claims = Claims {user: user.clone(), users_hash: users_hash(&config).await};
+                            let token = encode(
+                                &Header::default(),
+                                &claims,
+                                &EncodingKey::from_secret(config.jwt_secret.as_bytes())
+                            ).unwrap();
+
+                            let cookie = Cookie::build(("rustdrive_token", token))
+                                .path("/")
+                                .secure(true)
+                                .same_site(SameSite::Lax);
+                            request.cookies().add(cookie);
+
+                            return Outcome::Success(user);
+                        }
+                    }
+                } else {
+                    return Outcome::Success(claims.user);
+                }
+
+                println!("Cookie token: {:#?}", token);
+            },
             None => println!("Cookie token: not found"),
         }
 
         // Check for athentication Header
         match request.headers().get_one("Authorization") {
             None => println!("Header: no auth header"),
-            Some(header) if header.starts_with("Bearer ")  => println!("Header: {:#?}", token),
             Some(header) if header.starts_with("Basic ")  => {
-                let basic_creds = Credentials::from_header(header.to_string());
-                println!("Header: {:#?}", basic_creds);
-            }
-            Some(_) => println!("Header: invalid auth header"),
+                // Try to parse Basic Auth
+                let basic_creds = Credentials::from_header(header.to_string()).unwrap();
+
+                // Check if Basic Auth is valid
+                for user in users(&config).await {
+                    if user.username == basic_creds.user_id {
+                        if user.password_hash == digest(&basic_creds.password) {
+
+                            let claims = Claims {user: user.clone(), users_hash: users_hash(&config).await};
+                            let token = encode(
+                                &Header::default(),
+                                &claims,
+                                &EncodingKey::from_secret(config.jwt_secret.as_bytes())
+                            ).unwrap();
+
+                            let cookie = Cookie::build(("rustdrive_token", token))
+                                .path("/")
+                                .secure(true)
+                                .same_site(SameSite::Lax);
+                            request.cookies().add(cookie);
+
+                            return Outcome::Success(user);
+                        }
+                    }
+                }
+                println!("Header: invalid auth header");
+            },
+            Some(_) => println!("Header: invalid or unsupported auth header"),
         }
 
-        Outcome::Success(User {username:"soraxem".to_string() , password_hash: "test".to_string() })
+        // No authentication provided
+        Outcome::Error((Status::Unauthorized, AuthError::Missing))
     }
 }
 
-// hash the users File
-#[get("/users-hash")]
+// Generate a hash of the users file
 async fn users_hash(config: &State<Configuration>) -> String {
-    
+    // Read the users file
     let input = Path::new(&config.users_file);
+    // Hash the users file
     let hash = try_digest(input).unwrap();
 
-    format!("{:#?}", hash)
-}
-
-#[get("/cookie-test")]
-async fn cookie_test(jar: &CookieJar<'_>) -> String {
-    
-    jar.add(("message", "hello!"));
-
-    let cookie = Cookie::build(("rustdrive_token", "testtoken"))
-        .path("/")
-        .secure(true)
-        .same_site(SameSite::Lax);
-
-    jar.add(cookie);
-
-    format!("Cookie was set")
+    hash
 }
 
 // Test the Authentication
 #[get("/auth-test")]
 async fn auth_test(user: User) -> String {
     
-    format!("{:#?}", user)
+    format!("{:#?}", user.username)
+}
+
+async fn users(config: &State<Configuration>) -> Vec<User> {
+    let json_data = fs::read_to_string(&config.users_file).expect("Failed to read users file");
+    let users: Vec<User> = serde_json::from_str(&json_data).expect("Failed to parse users file");
+
+    users
 }
 
 
@@ -119,7 +190,7 @@ async fn rocket() -> _ {
 
     rocket::build()
         .attach(CORS)
-        .mount("/", routes![auth_test, users_hash, cookie_test])
+        .mount("/", routes![auth_test])
         .manage(config) // Save the Configuration file-contents to State
 }
 
