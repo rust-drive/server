@@ -19,6 +19,7 @@ use serde::{Serialize, Deserialize};
 // import file operations
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, Duration};
 
 // import hashing
 use sha256::{try_digest, digest};
@@ -53,101 +54,142 @@ struct User {
 struct Claims {
     user: User,
     users_hash: String,
+    exp: usize,
 }
 
 // Authentication Error types
 #[derive(Debug)]
 enum AuthError {
+    // Server error
+    ServerError,
     // No authentication provided
     Missing,
     // Authentication failed
     Invalid,
 }
-
 #[rocket::async_trait]
 impl<'r> FromRequest<'r> for User {
     type Error = AuthError;
 
     async fn from_request(request: &'r Request<'_>) -> request::Outcome<Self, Self::Error> {
-        
         // Get Config
-        let config = request.guard::<&State<Configuration>>().await.unwrap();
+        let config = match request.guard::<&State<Configuration>>().await {
+            Outcome::Success(config) => config,
+            Outcome::Error(_) | Outcome::Forward(_) => {
+                println!("Failed to retrieve server configuration");
+                return Outcome::Error((Status::InternalServerError, AuthError::ServerError));
+            }
+        };
 
         // Check for authentication cookie
         let token = request.cookies().get("rustdrive_token").map(|c| c.value());
         match token {
             Some(token) => {
-
                 // Try to decode token
-                let claims = decode::<Claims>(
+                match decode::<Claims>(
                     &token,
-                    &DecodingKey::from_secret(config.jwt_secret.as_bytes()), 
-                    &Validation::default()
-                ).unwrap().claims;
+                    &DecodingKey::from_secret(config.jwt_secret.as_bytes()),
+                    &Validation::default(),
+                ) {
+                    Ok(token) => {
+                        let claims = token.claims;
 
-                // Check if token is still valid
-                if claims.users_hash != users_hash(&config).await {
-                    println!("Cookie token: invalid users_hash");
-                    // Check if Basic Auth is valid
-                    for user in users(&config).await {
-                        if user.username == claims.user.username {
+                        // Check if token is still valid
+                        if claims.users_hash != users_hash(&config).await {
+                            println!("Cookie token: invalid users_hash");
+                            // Check if Basic Auth is valid
+                            for user in users(&config).await {
+                                if user.username == claims.user.username {
+                                    let claims = Claims {
+                                        user: user.clone(),
+                                        users_hash: users_hash(&config).await,
+                                        exp: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+                                            Ok(duration) => duration.as_secs() as usize + 3600 * 24 * 365,
+                                            Err(_) => 1893456000, // 2030-01-01 00:00:00
+                                        },
+                                    };
 
-                            let claims = Claims {user: user.clone(), users_hash: users_hash(&config).await};
-                            let token = encode(
-                                &Header::default(),
-                                &claims,
-                                &EncodingKey::from_secret(config.jwt_secret.as_bytes())
-                            ).unwrap();
+                                    match encode(
+                                        &Header::default(),
+                                        &claims,
+                                        &EncodingKey::from_secret(
+                                            config.jwt_secret.as_bytes(),
+                                        ),
+                                    ) {
+                                        Ok(token) => {
+                                            let cookie = Cookie::build(("rustdrive_token", token))
+                                                .path("/")
+                                                .secure(true)
+                                                .same_site(SameSite::Lax);
+                                            request.cookies().add(cookie);
+                                        }
+                                        Err(e) => println!("Cookie token: could not encode: {}", e),
+                                    }
 
-                            let cookie = Cookie::build(("rustdrive_token", token))
-                                .path("/")
-                                .secure(true)
-                                .same_site(SameSite::Lax);
-                            request.cookies().add(cookie);
-
-                            return Outcome::Success(user);
+                                    return Outcome::Success(user);
+                                }
+                            }
+                        } else {
+                            return Outcome::Success(claims.user);
                         }
                     }
-                } else {
-                    return Outcome::Success(claims.user);
+                    Err(_) => {
+                        println!("Cookie token: could not decode");
+                    }
                 }
-
-                println!("Cookie token: {:#?}", token);
-            },
+            }
             None => println!("Cookie token: not found"),
         }
 
         // Check for athentication Header
         match request.headers().get_one("Authorization") {
             None => println!("Header: no auth header"),
-            Some(header) if header.starts_with("Basic ")  => {
+            Some(header) if header.starts_with("Basic ") => {
                 // Try to parse Basic Auth
-                let basic_creds = Credentials::from_header(header.to_string()).unwrap();
+                match Credentials::from_header(header.to_string()) {
+                    Ok(basic_creds) => {
+                        // Check if Basic Auth is valid
+                        for user in users(&config).await {
+                            if user.username == basic_creds.user_id {
+                                if user.password_hash == digest(&basic_creds.password) {
+                                    let claims = Claims {
+                                        user: user.clone(),
+                                        users_hash: users_hash(&config).await,
+                                        exp: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+                                            Ok(duration) => duration.as_secs() as usize + 3600 * 24 * 365,
+                                            Err(_) => 1893456000, // 2030-01-01 00:00:00
+                                        },
+                                    };
 
-                // Check if Basic Auth is valid
-                for user in users(&config).await {
-                    if user.username == basic_creds.user_id {
-                        if user.password_hash == digest(&basic_creds.password) {
+                                    match encode(
+                                        &Header::default(),
+                                        &claims,
+                                        &EncodingKey::from_secret(
+                                            config.jwt_secret.as_bytes(),
+                                        ),
+                                    ) {
+                                        Ok(token) => {
+                                            let cookie = Cookie::build(("rustdrive_token", token))
+                                                .path("/")
+                                                .secure(true)
+                                                .same_site(SameSite::Lax);
+                                            request.cookies().add(cookie);
+                                        }
+                                        Err(e) => println!("Cookie token: could not encode: {}", e),
+                                    }
 
-                            let claims = Claims {user: user.clone(), users_hash: users_hash(&config).await};
-                            let token = encode(
-                                &Header::default(),
-                                &claims,
-                                &EncodingKey::from_secret(config.jwt_secret.as_bytes())
-                            ).unwrap();
-
-                            let cookie = Cookie::build(("rustdrive_token", token))
-                                .path("/")
-                                .secure(true)
-                                .same_site(SameSite::Lax);
-                            request.cookies().add(cookie);
-
-                            return Outcome::Success(user);
+                                    return Outcome::Success(user);
+                                }
+                            }
                         }
+                        println!("Header: invalid auth header");
+                    }
+                    Err(e) => {
+                        println!("Header: invalid auth header: {}", e);
+                        return Outcome::Error((Status::Unauthorized, AuthError::Invalid));
                     }
                 }
-                println!("Header: invalid auth header");
-            },
+            }
             Some(_) => println!("Header: invalid or unsupported auth header"),
         }
 
