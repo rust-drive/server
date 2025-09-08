@@ -1,6 +1,6 @@
 
 // Import Rocket Macros
-use rocket::get;
+use rocket::{ get, put, delete };
 use rocket::launch;
 use rocket::routes;
 
@@ -8,10 +8,18 @@ use rocket::Response;
 use rocket::http::Header as Httpheader;
 use rocket::http::{CookieJar, Cookie, SameSite, Status};
 use rocket::State;
+use rocket::Data;
+
+use rocket::serde::json::Json;
+
+use rocket::data::ToByteUnit;
+
+use rocket::tokio::fs::File;
 
 use rocket::request::{self, Outcome, Request, FromRequest};
 
 use rocket::fairing::{Info, Fairing, Kind};
+use rocket::fs::NamedFile;
 
 // import macros for json handling
 use serde::{Serialize, Deserialize};
@@ -20,6 +28,7 @@ use serde::{Serialize, Deserialize};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, Duration};
+use std::path::PathBuf;
 
 // import hashing
 use sha256::{try_digest, digest};
@@ -67,25 +76,27 @@ enum AuthError {
     // Authentication failed
     Invalid,
 }
+
 #[rocket::async_trait]
 impl<'r> FromRequest<'r> for User {
     type Error = AuthError;
 
     async fn from_request(request: &'r Request<'_>) -> request::Outcome<Self, Self::Error> {
-        // Get Config
+        // Try to get the server configuration
         let config = match request.guard::<&State<Configuration>>().await {
             Outcome::Success(config) => config,
             Outcome::Error(_) | Outcome::Forward(_) => {
+                // If we can't get the config, we can't authenticate
                 println!("Failed to retrieve server configuration");
                 return Outcome::Error((Status::InternalServerError, AuthError::ServerError));
             }
         };
 
-        // Check for authentication cookie
+        // Check if the user is authenticated with a cookie
         let token = request.cookies().get("rustdrive_token").map(|c| c.value());
         match token {
             Some(token) => {
-                // Try to decode token
+                // Try to decode the token
                 match decode::<Claims>(
                     &token,
                     &DecodingKey::from_secret(config.jwt_secret.as_bytes()),
@@ -94,10 +105,11 @@ impl<'r> FromRequest<'r> for User {
                     Ok(token) => {
                         let claims = token.claims;
 
-                        // Check if token is still valid
+                        // Check if the token is still valid
                         if claims.users_hash != users_hash(&config).await {
+                            // If the token is not valid, check if the user
+                            // is authenticated with Basic Auth
                             println!("Cookie token: invalid users_hash");
-                            // Check if Basic Auth is valid
                             for user in users(&config).await {
                                 if user.username == claims.user.username {
                                     let claims = Claims {
@@ -109,6 +121,7 @@ impl<'r> FromRequest<'r> for User {
                                         },
                                     };
 
+                                    // If the user is authenticated, generate a new token
                                     match encode(
                                         &Header::default(),
                                         &claims,
@@ -130,6 +143,7 @@ impl<'r> FromRequest<'r> for User {
                                 }
                             }
                         } else {
+                            // If the token is valid, return the user
                             return Outcome::Success(claims.user);
                         }
                     }
@@ -141,7 +155,7 @@ impl<'r> FromRequest<'r> for User {
             None => println!("Cookie token: not found"),
         }
 
-        // Check for athentication Header
+        // Check if the user is authenticated with Basic Auth
         match request.headers().get_one("Authorization") {
             None => println!("Header: no auth header"),
             Some(header) if header.starts_with("Basic ") => {
@@ -161,6 +175,7 @@ impl<'r> FromRequest<'r> for User {
                                         },
                                     };
 
+                                    // If the user is authenticated, generate a new token
                                     match encode(
                                         &Header::default(),
                                         &claims,
@@ -193,7 +208,7 @@ impl<'r> FromRequest<'r> for User {
             Some(_) => println!("Header: invalid or unsupported auth header"),
         }
 
-        // No authentication provided
+        // If we reach this point, the user is not authenticated
         Outcome::Error((Status::Unauthorized, AuthError::Missing))
     }
 }
@@ -222,17 +237,107 @@ async fn users(config: &State<Configuration>) -> Vec<User> {
     users
 }
 
+#[get("/<path..>")]
+async fn get_file(path: PathBuf, config: &State<Configuration>, user: User) -> Result<NamedFile, Status> {
+    let file = Path::new(&config.files_dir).join(path);
+    if file.exists() {
+        match NamedFile::open(file).await {
+            Ok(file) => Ok(file),
+            Err(e) => {
+                println!("Error opening file: {}", e);
+                Err(Status::InternalServerError)
+            }
+        }
+    } else {
+        Err(Status::NotFound)
+    }
+}
+
+#[put("/<path..>", data = "<data>")]
+async fn put_file(path: PathBuf, mut data: Data<'_>, config: &State<Configuration>, user: User) -> Result<Status, Status> {
+    let path = Path::new(&config.files_dir).join(path);
+
+    // Create file asynchronously, return InternalServerError if fails
+    let mut file = File::create(path).await.map_err(|_| Status::InternalServerError)?;
+
+    data.open(40.gibibytes())
+        .stream_to(&mut file)
+        .await
+        .map_err(|_| Status::InternalServerError)?;
+
+    Ok(Status::NoContent)
+}
+
+#[delete("/<path..>")]
+async fn delete_file(path: PathBuf, config: &State<Configuration>, user: User) -> Result<Status, Status> {
+    let path = Path::new(&config.files_dir).join(path);
+    if path.exists() {
+        fs::remove_file(path).map_err(|_| Status::InternalServerError)?;
+    }
+    Ok(Status::NoContent)
+}
+
+#[derive(Serialize)]
+struct DriveFile {
+    filename: String,
+    is_dir: bool,
+    size: u64,
+    modified: SystemTime,
+}
+
+
+#[get("/file-list/<path..>")]
+async fn file_list(path: PathBuf, config: &State<Configuration>, user: User) -> Result<Json<Vec<DriveFile>>, Status> {
+    // Join the path with the files directory
+    let path = Path::new(&config.files_dir).join(path);
+
+    // Read the directory
+    let paths = fs::read_dir(path).map_err(|_| Status::InternalServerError)?;
+
+    // Filter out any errors and collect the paths into a vector
+    let files = paths
+        .filter_map(|p| {
+            let p = p.ok()?;
+            let metadata = p.metadata().ok()?;
+            Some(DriveFile {
+                // Get the filename as a string
+                filename: p.file_name().to_string_lossy().to_string(),
+                // Check if the path is a directory
+                is_dir: metadata.is_dir(),
+                // Get the size of the file
+                size: metadata.len(),
+                // Get the last modified time of the file
+                modified: metadata.modified().unwrap(),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    // Return the list of files as JSON
+    Ok(Json(files))
+}
+
+
+
+use rocket::config::{Config};
+use rocket::data::Limits;
 
 #[launch]
 async fn rocket() -> _ {
     
+    let limits = Limits::new()
+        .limit("data", 40.gibibytes()); // 40 GiB
+
+    let rocket_config = Config::figment().merge(("limits", limits));
+
+
     // Load the Configuration file
     let json_data = fs::read_to_string(CONFIG_FILE).unwrap();
     let config: Configuration = serde_json::from_str(&json_data).unwrap();
 
-    rocket::build()
+    rocket::custom(rocket_config)
         .attach(CORS)
-        .mount("/", routes![auth_test])
+        .mount("/", routes![auth_test, file_list])
+        .mount("/files", routes![get_file, put_file, delete_file, file_list])
         .manage(config) // Save the Configuration file-contents to State
 }
 
