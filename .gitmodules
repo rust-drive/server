@@ -1,0 +1,4 @@
+[submodule "files"]
+	path = apps/files
+	url = git@github.com:rust-drive/filemanager.git
+	branch = refactor-dbless

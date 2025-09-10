@@ -47,7 +47,9 @@ const CONFIG_FILE: &str = "config.json";
 struct Configuration {
     users_file: String,
     jwt_secret: String,
-    files_dir: String,
+    home_dir: String,
+    apps_dir: String,
+    share_dir: String,
 }
 
 // Structure of user
@@ -76,7 +78,28 @@ enum AuthError {
     // Authentication failed
     Invalid,
 }
+async fn generate_token(user: &User, config: &State<Configuration>) -> Result<String, jsonwebtoken::errors::Error> {
+    let claims = Claims {
+        user: user.clone(),
+        users_hash: users_hash(&config).await,
+        exp: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(duration) => duration.as_secs() as usize + 3600 * 24 * 365,
+            Err(_) => 1893456000, // 2030-01-01 00:00:00
+        },
+    };
 
+    encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(config.jwt_secret.as_bytes()),
+    )
+}
+
+/// This trait is used to implement the `FromRequest` trait for `User`.
+/// 
+/// When a request is made to the server, this trait is used to extract the user
+/// from the request. If the user is authenticated, the user is returned. If the
+/// user is not authenticated, an error is returned.
 #[rocket::async_trait]
 impl<'r> FromRequest<'r> for User {
     type Error = AuthError;
@@ -112,23 +135,7 @@ impl<'r> FromRequest<'r> for User {
                             println!("Cookie token: invalid users_hash");
                             for user in users(&config).await {
                                 if user.username == claims.user.username {
-                                    let claims = Claims {
-                                        user: user.clone(),
-                                        users_hash: users_hash(&config).await,
-                                        exp: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
-                                            Ok(duration) => duration.as_secs() as usize + 3600 * 24 * 365,
-                                            Err(_) => 1893456000, // 2030-01-01 00:00:00
-                                        },
-                                    };
-
-                                    // If the user is authenticated, generate a new token
-                                    match encode(
-                                        &Header::default(),
-                                        &claims,
-                                        &EncodingKey::from_secret(
-                                            config.jwt_secret.as_bytes(),
-                                        ),
-                                    ) {
+                                    match generate_token(&user, &config).await {
                                         Ok(token) => {
                                             let cookie = Cookie::build(("rustdrive_token", token))
                                                 .path("/")
@@ -166,23 +173,7 @@ impl<'r> FromRequest<'r> for User {
                         for user in users(&config).await {
                             if user.username == basic_creds.user_id {
                                 if user.password_hash == digest(&basic_creds.password) {
-                                    let claims = Claims {
-                                        user: user.clone(),
-                                        users_hash: users_hash(&config).await,
-                                        exp: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
-                                            Ok(duration) => duration.as_secs() as usize + 3600 * 24 * 365,
-                                            Err(_) => 1893456000, // 2030-01-01 00:00:00
-                                        },
-                                    };
-
-                                    // If the user is authenticated, generate a new token
-                                    match encode(
-                                        &Header::default(),
-                                        &claims,
-                                        &EncodingKey::from_secret(
-                                            config.jwt_secret.as_bytes(),
-                                        ),
-                                    ) {
+                                    match generate_token(&user, &config).await {
                                         Ok(token) => {
                                             let cookie = Cookie::build(("rustdrive_token", token))
                                                 .path("/")
@@ -236,26 +227,65 @@ async fn users(config: &State<Configuration>) -> Vec<User> {
 
     users
 }
+use rocket::response::Responder;
+#[derive(Responder)]
+struct FileResponse {
+    content: NamedFile,
+    header: Httpheader<'static>,
+}
 
-#[get("/<path..>")]
-async fn get_file(path: PathBuf, config: &State<Configuration>, user: User) -> Result<NamedFile, Status> {
-    let file = Path::new(&config.files_dir).join(path);
+impl FileResponse {
+    pub fn new(content: NamedFile, header: Option<Httpheader<'static>>) -> Self {
+        Self {
+            content,
+            header: header.unwrap_or_else(||
+                Httpheader::new("Content-Disposition", "inline")
+            ),
+        }
+    }
+}
+
+/// Returns a file from the server. If the `download` parameter is set to true,
+/// the file will be sent with the `Content-Disposition` header set to `attachment`
+/// and the file will be downloaded instead of being displayed inline.
+///
+/// # Errors
+///
+/// Returns a `Status::NotFound` if the file does not exist.
+/// Returns a `Status::InternalServerError` if an error occurs while opening the file.
+#[get("/<path..>?<download>")]
+async fn get_file(path: PathBuf, download: Option<bool>, config: &State<Configuration>, user: User) -> Result<FileResponse, Status> {
+    let file = Path::new(&config.home_dir).join(path);
     if file.exists() {
         match NamedFile::open(file).await {
-            Ok(file) => Ok(file),
+            Ok(mut file) => {
+                // detect "download" parameter
+                match download {
+                    Some(true) => {
+                        // tell the browser to download the file
+                        Ok(FileResponse::new(file, Some(Httpheader::new("Content-Disposition", "attachment"))))
+                    }
+                    _ => {
+                        // just send the file
+                        Ok(FileResponse::new(file, None))
+                    }
+                }
+            }
             Err(e) => {
                 println!("Error opening file: {}", e);
+                // Return an Internal Server Error if an error occurs while opening the file
                 Err(Status::InternalServerError)
             }
         }
     } else {
+        // Return a NotFound error if the file does not exist
         Err(Status::NotFound)
     }
 }
 
 #[put("/<path..>", data = "<data>")]
 async fn put_file(path: PathBuf, mut data: Data<'_>, config: &State<Configuration>, user: User) -> Result<Status, Status> {
-    let path = Path::new(&config.files_dir).join(path);
+    let path = Path::new(&config.home_dir).join(path);
 
     // Create file asynchronously, return InternalServerError if fails
     let mut file = File::create(path).await.map_err(|_| Status::InternalServerError)?;
@@ -270,9 +300,13 @@ async fn put_file(path: PathBuf, mut data: Data<'_>, config: &State<Configuratio
 
 #[delete("/<path..>")]
 async fn delete_file(path: PathBuf, config: &State<Configuration>, user: User) -> Result<Status, Status> {
-    let path = Path::new(&config.files_dir).join(path);
+    let path = Path::new(&config.home_dir).join(path);
     if path.exists() {
-        fs::remove_file(path).map_err(|_| Status::InternalServerError)?;
+        if path.is_dir() {
+            fs::remove_dir_all(path).map_err(|_| Status::InternalServerError)?;
+        } else {
+            fs::remove_file(path).map_err(|_| Status::InternalServerError)?;
+        }
     }
     Ok(Status::NoContent)
 }
@@ -289,7 +323,7 @@ struct DriveFile {
 #[get("/file-list/<path..>")]
 async fn file_list(path: PathBuf, config: &State<Configuration>, user: User) -> Result<Json<Vec<DriveFile>>, Status> {
     // Join the path with the files directory
-    let path = Path::new(&config.files_dir).join(path);
+    let path = Path::new(&config.home_dir).join(path);
 
     // Read the directory
     let paths = fs::read_dir(path).map_err(|_| Status::InternalServerError)?;
