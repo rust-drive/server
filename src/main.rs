@@ -355,6 +355,8 @@ async fn file_list(path: PathBuf, config: &State<Configuration>, user: User) -> 
 use rocket::config::{Config};
 use rocket::data::Limits;
 
+use rocket::fs::FileServer;
+
 #[launch]
 async fn rocket() -> _ {
     
@@ -370,8 +372,9 @@ async fn rocket() -> _ {
 
     rocket::custom(rocket_config)
         .attach(CORS)
-        .mount("/", routes![auth_test, file_list])
+        .mount("/auth", routes![auth_test])
         .mount("/files", routes![get_file, put_file, delete_file, file_list])
+        .mount("/apps", FileServer::from(&config.apps_dir))
         .manage(config) // Save the Configuration file-contents to State
 }
 
