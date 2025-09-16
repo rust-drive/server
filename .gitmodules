@@ -1,0 +1,3 @@
+[submodule "filemanager.git"]
+	path = apps/files
+	url = git@github.com:rust-drive/filemanager.git
