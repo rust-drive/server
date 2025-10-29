@@ -1,0 +1,6 @@
+[submodule "apps/files"]
+	path = apps/files
+	url = git@github.com:rust-drive/filemanager.git
+[submodule "apps/wrapper"]
+	path = apps/wrapper
+	url = git@github.com:rust-drive/wrapper.git

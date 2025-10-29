@@ -1,0 +1,8 @@
+{
+	"users_file": "users/users.json",
+	"jwt_secret": "3CFFE2A2992856C63C545D17BBA32",
+	"home_dir": "home",
+	"apps_dir": "apps",
+	"share_dir": "share",
+	"root_app": "wrapper"
+}
