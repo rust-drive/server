@@ -50,6 +50,7 @@ struct Configuration {
     home_dir: String,
     apps_dir: String,
     share_dir: String,
+    root_app: String,
 }
 
 // Structure of user
@@ -375,6 +376,7 @@ async fn rocket() -> _ {
         .mount("/auth", routes![auth_test])
         .mount("/files", routes![get_file, put_file, delete_file, file_list])
         .mount("/apps", FileServer::from(&config.apps_dir))
+        .mount("/r/", FileServer::from(&(config.apps_dir.to_string() + "/" + &config.root_app.to_string())))
         .manage(config) // Save the Configuration file-contents to State
 }
 
